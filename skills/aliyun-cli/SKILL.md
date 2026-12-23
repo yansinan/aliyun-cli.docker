@@ -20,7 +20,7 @@ metadata:
   - 宿主机：`/home/dr/.local/bin/aliyun`（可直接用）
   - 配置目录：`/home/dr/.aliyun`（x1tablet 原样带过来；**没有 config.json / 未配置凭证**）
   - x1tablet 已删除 `aliyun` 二进制、`~/.aliyun`，以及旧的 `bl`/`bailian` + `~/.bailian`（27 个 Hermes `bailian-*` skill 软链也删了）
-- 容器：`aliyun-cli`，`alpine:latest`（8.4 MB）镜像 + 绑定挂载宿主机二进制/配置/CA 证书；无 host 端口，仅入 `nginxNet`。默认命令是 idle sleep，资源约 1 MB RSS / 0 CPU；`aliyun version` 单次调用实测峰值约 32 MB RSS。
+- 容器：`aliyun-cli`，`alpine:latest`（8.42 MB）镜像 + 绑定挂载宿主机二进制/配置/CA 证书；无 host 端口，仅入 `nginxNet`。默认命令是 idle sleep，实测 idle **2.05 MiB RSS / 0.01% CPU**；`aliyun version` 单次调用宿主机实测峰值约 32 MB RSS。
 - MCP：CLI 内置 `aliyun utils mcp-proxy`（不是独立 MCP server）。当前**未接入 LiteLLM**，因为唯一阿里云凭证（serverhome rclone 的 `oss` RAM 用户）只有 OSS 权限：`GenerateAccessToken` 成功，但 `openapiexplorer:ListApiMcpServers` 403 `NoPermission`，没有可用凭证、也没有 x1tablet 的 `~/.aliyun/config.json`。
 - serverhome 现在只有 `qwen-cli` 里有 `bl`（Bailian CLI）凭证；x1tablet 的 bl 与 `~/.bailian` 已清空。
 
@@ -60,10 +60,10 @@ docker exec aliyun-cli aliyun configure list
 
 `aliyun utils mcp-proxy` 是**认证代理**：需要启动时用 CLI 凭证换 MCP token，然后代理转发到阿里云 OpenAPI MCP Server。支持两种认证：
 - 默认 MCP OAuth：首次要人工 OAuth 授权（需要 `ram:ListApplications` 等权限创建/查询 OAuth 应用），浏览器或用 `--no-browser` 手动输入。
-- `--skip-mcp-oauth true`：用 CLI 里配置的 AK/STS 直接换 token；需要 `AliyunOpenAPIMCPServerStaticCredentialAccess`，以及 `openapiexplorer:ListApiMcpServers` 等 MCP 权限。
+- `--skip-mcp-oauth true`：用 CLI 里配置的 AK/STS 直接换 token；需要给 RAM 身份挂系统策略 **`AliyunOpenAPIMCPServerStaticCredentialAccess`**（内容为 `ram:GenerateAccessToken` + `openapiexplorer:*`），否则即使 token 换成功，`openapiexplorer:ListApiMcpServers` 仍会 403。
 
 已实测（`oss` 用户）：`GenerateAccessToken` 成功，但 `ListApiMcpServers` 403 `NoPermission`。
-要启用，先给 RAM 用户授予 `openapiexplorer:ListApiMcpServers`（及 MCP 服务调用权限），或换有权限的账号完成 OAuth；然后：
+要启用，先在 RAM 控制台给相应 RAM 用户（或专用用户）附加系统策略 `AliyunOpenAPIMCPServerStaticCredentialAccess`（或换有权限的账号完成 OAuth）；然后：
 
 ```sh
 cd /srv/dockers/aliyun-cli.docker

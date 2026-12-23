@@ -16,10 +16,12 @@ serverhome. Source of truth: `/srv/dockers/aliyun-cli.docker` (submodule of
   config are bind-mounted from the host (`/home/dr/.local/bin/aliyun`,
   `/home/dr/.aliyun`). No shell tools/data are baked into the image.
 - No published host port. It joins `nginxNet` only for the optional MCP proxy.
-- Idle footprint: one `sh`+`sleep` loop, measured ~1 MB RAM, 0 % CPU; disk in
-  container layer is just the 8.4 MB alpine image (the 104 MB binary lives on
-  the host and is shared read-only). A short-lived CLI call (`aliyun version`)
-  peaked at ~32 MB RSS on the host and exits immediately.
+- Idle footprint: `docker stats` measured **2.05 MiB RAM / 0.01 % CPU** for the
+  idle `sh`+`sleep` loop; the container layer is just the 8.42 MB `alpine:latest`
+  image (the 104 MB binary lives on the host, bind-mounted read-only). A
+  short-lived CLI call (`aliyun version`) peaked at **~32 MB RSS** on the host
+  and exits immediately; the MCP proxy memory was not measurable before the
+  permission blocker below is resolved.
 
 ## Usage
 
@@ -50,15 +52,19 @@ aliyun utils mcp-proxy --region-type CN --port 8088 --host 0.0.0.0
 It authenticates requests to Alibaba Cloud / OpenAPI MCP servers; it supports
 either first-time OAuth (browser or `--no-browser` manual code) or
 `--skip-mcp-oauth true` using configured CLI credentials. The proxy needs a
-configured CLI profile (in `/home/dr/.aliyun/config.json`) with permission for
-`openapiexplorer:ListApiMcpServers` and the MCP calls (or RAM OAuth permissions
-such as `ram:ListApplications`).
+configured CLI profile (in `/home/dr/.aliyun/config.json`). For
+`--skip-mcp-oauth true` the RAM identity needs the managed policy
+**`AliyunOpenAPIMCPServerStaticCredentialAccess`**
+(`ram:GenerateAccessToken` + `openapiexplorer:*`); for OAuth mode it needs
+RAM OAuth permissions such as `ram:ListApplications`.
 
 **Current status (2026-12-24): not wired to LiteLLM yet.** The only Aliyun
 credential on serverhome is the rclone OSS RAM user (`oss`): with it,
 `GenerateAccessToken` succeeds, but `ListApiMcpServers` returns 403
-`NoPermission` (`openapiexplorer:ListApiMcpServers`). No `~/.aliyun/config.json`
-was present on x1tablet either. Once a profile with MCP permission is configured
+`NoPermission` (`openapiexplorer:ListApiMcpServers`) because that RAM user lacks
+`AliyunOpenAPIMCPServerStaticCredentialAccess` / `openapiexplorer:*`. No
+`~/.aliyun/config.json` was present on x1tablet either. Once a profile with MCP
+permission is configured
 (e.g. grant that action to the RAM user or run `aliyun configure --mode OAuth`),
 start MCP mode and wire it to nginx/LiteLLM:
 
