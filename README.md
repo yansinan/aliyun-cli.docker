@@ -65,20 +65,21 @@ aliyun utils mcp-proxy --region-type CN --port 8088 --host 0.0.0.0 --no-browser 
 - nginx internal 8081 route: `/aliyun-mcp/` → `http://aliyun-cli:8088/`
   (prefix stripped; full path passed through). LiteLLM MCP server entries use
   `http://serverhome.tail2e6efb.ts.net:8081/aliyun-mcp/accounts/.../mcp`.
-- **Registered in LiteLLM (2026-12-24):** 9 core servers, `allow_all_keys: true`,
-  `auth_type: none`, all active:
-  `aliyun_ecs`, `aliyun_oss`, `aliyun_vpc`, `aliyun_sls`, `aliyun_actiontrail`,
-  `aliyun_resourcecenter`, `aliyun_quotas`, `aliyun_bss`, `aliyun_ram`.
-  Verified via `https://litellm.tail2e6efb.ts.net/hermes/mcp/<server_id>`
-  (MCP initialize returns serverInfo `aliyun_ecs` / `aliyun_oss`).
-- Not registered by default: the other 11 product servers (they add 374 more
-  tools; `cms` alone has 291, total for all 20 is 410). Add more later with
-  `POST /v1/mcp/server` (list from `docker logs aliyun-cli`), or restrict the
-  proxy with `--allowed-servers`.
+- **Registered in LiteLLM (2026-12-24, trimmed to actual usage):**
+  `aliyun_ecs` (5 read-only tools) and `aliyun_oss` (10 read-only tools), both
+  `allow_all_keys: true`, `auth_type: none`, active. Verified via
+  `https://litellm.tail2e6efb.ts.net/hermes/mcp/<server_id>`.
+- The earlier 9-server core set (`vpc`, `sls`, `actiontrail`, `resourcecenter`,
+  `quotas`, `bss`, `ram`) was removed on request via
+  `DELETE /v1/mcp/server/<server_id>`; the proxy still exposes all 20 servers
+  (410 tools; `cms` alone 291) if a product is needed later. Add one back with
+  `POST /v1/mcp/server` using its path from `docker logs aliyun-cli`, or limit
+  the proxy with `--allowed-servers`.
+- No dedicated domain/DNS/CDN/traffic MCP server exists in the 20-server list;
+  those APIs can be called with the `aliyun` CLI directly when needed.
 - DSH side: `litellm-mcp-sync.timer` on x1tablet syncs all active LiteLLM MCP
   servers into the DSH web profile daily at 02:15 (restarting dsh-web if rows
-  change). New Aliyun servers are not in this running session until that sync /
-  a DSH restart happens.
+  change). Only `aliyun_ecs` / `aliyun_oss` will be added.
 - Earlier checker notes: with the rclone `oss` RAM user, `GenerateAccessToken`
   succeeded but `ListApiMcpServers` returned 403; the OAuth account-root profile
   fixed this, no RAM policy change was needed. (Docs: for AK/static credentials
