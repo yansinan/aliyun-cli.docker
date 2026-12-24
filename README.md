@@ -65,6 +65,20 @@ aliyun utils mcp-proxy --region-type CN --port 8088 --host 0.0.0.0 --no-browser 
 - nginx internal 8081 route: `/aliyun-mcp/` → `http://aliyun-cli:8088/`
   (prefix stripped; full path passed through). LiteLLM MCP server entries use
   `http://serverhome.tail2e6efb.ts.net:8081/aliyun-mcp/accounts/.../mcp`.
+- **Registered in LiteLLM (2026-12-24):** 9 core servers, `allow_all_keys: true`,
+  `auth_type: none`, all active:
+  `aliyun_ecs`, `aliyun_oss`, `aliyun_vpc`, `aliyun_sls`, `aliyun_actiontrail`,
+  `aliyun_resourcecenter`, `aliyun_quotas`, `aliyun_bss`, `aliyun_ram`.
+  Verified via `https://litellm.tail2e6efb.ts.net/hermes/mcp/<server_id>`
+  (MCP initialize returns serverInfo `aliyun_ecs` / `aliyun_oss`).
+- Not registered by default: the other 11 product servers (they add 374 more
+  tools; `cms` alone has 291, total for all 20 is 410). Add more later with
+  `POST /v1/mcp/server` (list from `docker logs aliyun-cli`), or restrict the
+  proxy with `--allowed-servers`.
+- DSH side: `litellm-mcp-sync.timer` on x1tablet syncs all active LiteLLM MCP
+  servers into the DSH web profile daily at 02:15 (restarting dsh-web if rows
+  change). New Aliyun servers are not in this running session until that sync /
+  a DSH restart happens.
 - Earlier checker notes: with the rclone `oss` RAM user, `GenerateAccessToken`
   succeeded but `ListApiMcpServers` returned 403; the OAuth account-root profile
   fixed this, no RAM policy change was needed. (Docs: for AK/static credentials
