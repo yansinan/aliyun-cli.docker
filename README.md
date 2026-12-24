@@ -15,13 +15,13 @@ serverhome. Source of truth: `/srv/dockers/aliyun-cli.docker` (submodule of
 - Image: `alpine:latest` (~8.4 MB, already present on serverhome), binary and
   config are bind-mounted from the host (`/home/dr/.local/bin/aliyun`,
   `/home/dr/.aliyun`). No shell tools/data are baked into the image.
-- No published host port. It joins `nginxNet` only for the optional MCP proxy.
-- Idle footprint: `docker stats` measured **2.05 MiB RAM / 0.01 % CPU** for the
-  idle `sh`+`sleep` loop; the container layer is just the 8.42 MB `alpine:latest`
-  image (the 104 MB binary lives on the host, bind-mounted read-only). A
-  short-lived CLI call (`aliyun version`) peaked at **~32 MB RSS** on the host
-  and exits immediately; the MCP proxy memory was not measurable before the
-  permission blocker below is resolved.
+- No published host port. It joins `nginxNet`; nginx routes `/aliyun-mcp/` to
+  `http://aliyun-cli:8088/` so LiteLLM can reach the MCP proxy.
+- Footprint: container layer is just the 8.42 MB `alpine:latest` image (the
+  104 MB binary lives on the host, bind-mounted read-only). Idle `sh`+`sleep`
+  mode measured **2.05 MiB RAM / 0.01 % CPU**; the MCP proxy process measured
+  **~44 MB RSS** (`ps` on host) with near-zero CPU when idle; a short-lived CLI
+  call (`aliyun version`) peaked at **~32 MB RSS** and exits immediately.
 
 ## Usage
 
@@ -43,40 +43,34 @@ use without the container.
 
 ## MCP (Alibaba Cloud OpenAPI MCP proxy)
 
-`aliyun` 3.7.0 has a built-in MCP authentication proxy:
+`aliyun` 3.7.0 has a built-in MCP authentication proxy and the container runs
+it as its main process:
 
 ```sh
-aliyun utils mcp-proxy --region-type CN --port 8088 --host 0.0.0.0
+aliyun utils mcp-proxy --region-type CN --port 8088 --host 0.0.0.0 --no-browser --skip-mcp-oauth true
 ```
 
-It authenticates requests to Alibaba Cloud / OpenAPI MCP servers; it supports
-either first-time OAuth (browser or `--no-browser` manual code) or
-`--skip-mcp-oauth true` using configured CLI credentials. The proxy needs a
-configured CLI profile (in `/home/dr/.aliyun/config.json`). For
-`--skip-mcp-oauth true` the RAM identity needs the managed policy
-**`AliyunOpenAPIMCPServerStaticCredentialAccess`**
-(`ram:GenerateAccessToken` + `openapiexplorer:*`); for OAuth mode it needs
-RAM OAuth permissions such as `ram:ListApplications`.
-
-**Current status (2026-12-24): not wired to LiteLLM yet.** The only Aliyun
-credential on serverhome is the rclone OSS RAM user (`oss`): with it,
-`GenerateAccessToken` succeeds, but `ListApiMcpServers` returns 403
-`NoPermission` (`openapiexplorer:ListApiMcpServers`) because that RAM user lacks
-`AliyunOpenAPIMCPServerStaticCredentialAccess` / `openapiexplorer:*`. No
-`~/.aliyun/config.json` was present on x1tablet either. Once a profile with MCP
-permission is configured
-(e.g. grant that action to the RAM user or run `aliyun configure --mode OAuth`),
-start MCP mode and wire it to nginx/LiteLLM:
-
-```sh
-# after credentials work:
-docker compose -f docker-compose.yml -f docker-compose.mcp.yml up -d --force-recreate aliyun-cli
-# check the proxy endpoint/ports it prints, then:
-# 1) add an nginx 8081 route -> http://aliyun-cli:8088/
-# 2) register the MCP server in LiteLLM (/v1/mcp/server or LiteLLM_MCPServerTable)
-```
-
-Until then the default compose command stays an idle sleeper, not a crash loop.
+- Credentials: OAuth CLI profile `default` in `/home/dr/.aliyun/config.json`
+  (created 2026-12-24 via `aliyun configure --mode OAuth`; identity is the
+  Alibaba Cloud account root, region `cn-hangzhou`). `--skip-mcp-oauth true`
+  exchanges the profile's temporary STS credentials for an MCP token; the CLI
+  refreshes the OAuth/STS token automatically and writes the updated config
+  through the bind mount.
+- On startup the proxy lists 20 Alibaba Cloud OpenAPI MCP servers; their paths
+  look like `/accounts/1485550548588583/system/<Product>/<server>/id/<id>/mcp`
+  and are stable across restarts (verified with two instances). Example servers:
+  `ecs-basic`, `oss-basic`, `vpc-basic`, `sls-basic`, `actiontrail`,
+  `resourcecenter`, `quotas-commonquotasquery`, `cms`, `bss-baisc`,
+  `ram-decodeDiagnosticMessage`, `terraform`, `cloudcontrol`, ...
+- nginx internal 8081 route: `/aliyun-mcp/` → `http://aliyun-cli:8088/`
+  (prefix stripped; full path passed through). LiteLLM MCP server entries use
+  `http://serverhome.tail2e6efb.ts.net:8081/aliyun-mcp/accounts/.../mcp`.
+- Earlier checker notes: with the rclone `oss` RAM user, `GenerateAccessToken`
+  succeeded but `ListApiMcpServers` returned 403; the OAuth account-root profile
+  fixed this, no RAM policy change was needed. (Docs: for AK/static credentials
+  the RAM identity needs the managed policy
+  `AliyunOpenAPIMCPServerStaticCredentialAccess` = `ram:GenerateAccessToken` +
+  `openapiexplorer:*`.) Keep `/home/dr/.aliyun` (0600) out of git.
 
 ## Related
 

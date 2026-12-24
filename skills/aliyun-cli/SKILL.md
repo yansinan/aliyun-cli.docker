@@ -20,8 +20,9 @@ metadata:
   - 宿主机：`/home/dr/.local/bin/aliyun`（可直接用）
   - 配置目录：`/home/dr/.aliyun`（x1tablet 原样带过来；**没有 config.json / 未配置凭证**）
   - x1tablet 已删除 `aliyun` 二进制、`~/.aliyun`，以及旧的 `bl`/`bailian` + `~/.bailian`（27 个 Hermes `bailian-*` skill 软链也删了）
-- 容器：`aliyun-cli`，`alpine:latest`（8.42 MB）镜像 + 绑定挂载宿主机二进制/配置/CA 证书；无 host 端口，仅入 `nginxNet`。默认命令是 idle sleep，实测 idle **2.05 MiB RSS / 0.01% CPU**；`aliyun version` 单次调用宿主机实测峰值约 32 MB RSS。
-- MCP：CLI 内置 `aliyun utils mcp-proxy`（不是独立 MCP server）。当前**未接入 LiteLLM**，因为唯一阿里云凭证（serverhome rclone 的 `oss` RAM 用户）只有 OSS 权限：`GenerateAccessToken` 成功，但 `openapiexplorer:ListApiMcpServers` 403 `NoPermission`，没有可用凭证、也没有 x1tablet 的 `~/.aliyun/config.json`。
+- 容器：`aliyun-cli`，`alpine:latest`（8.42 MB）镜像 + 绑定挂载宿主机二进制/配置/CA 证书；无 host 端口，仅入 `nginxNet`。现在主进程就是 `aliyun utils mcp-proxy`（监听 0.0.0.0:8088），实测 MCP proxy **~44 MB RSS**；此前 idle sleep 模式为 2.05 MiB RSS / 0.01% CPU；`aliyun version` 单次峰值约 32 MB RSS。
+- 凭证：2026-12-24 通过浏览器完成 `aliyun configure --mode OAuth`，profile `default`（OAuth，CN，region cn-hangzhou，语言 en）落在 `/home/dr/.aliyun/config.json`（0600）；身份为阿里云账号 root。`--skip-mcp-oauth true` 用该 profile 的 STS 临时凭证换 MCP token，CLI 自动刷新并写回挂载的 config。
+- MCP：CLI 内置 `aliyun utils mcp-proxy`，启动后列出 **20 个**阿里云 OpenAPI MCP Server；路径形如 `/accounts/1485550548588583/system/<Product>/<server>/id/<id>/mcp`，两次启动实测稳定。serverhome nginx 8081 新增 `/aliyun-mcp/` → `http://aliyun-cli:8088/`，LiteLLM 侧按 `http://serverhome.tail2e6efb.ts.net:8081/aliyun-mcp/.../mcp` 注册。
 - serverhome 现在只有 `qwen-cli` 里有 `bl`（Bailian CLI）凭证；x1tablet 的 bl 与 `~/.bailian` 已清空。
 
 ## 容器操作
@@ -62,17 +63,16 @@ docker exec aliyun-cli aliyun configure list
 - 默认 MCP OAuth：首次要人工 OAuth 授权（需要 `ram:ListApplications` 等权限创建/查询 OAuth 应用），浏览器或用 `--no-browser` 手动输入。
 - `--skip-mcp-oauth true`：用 CLI 里配置的 AK/STS 直接换 token；需要给 RAM 身份挂系统策略 **`AliyunOpenAPIMCPServerStaticCredentialAccess`**（内容为 `ram:GenerateAccessToken` + `openapiexplorer:*`），否则即使 token 换成功，`openapiexplorer:ListApiMcpServers` 仍会 403。
 
-已实测（`oss` 用户）：`GenerateAccessToken` 成功，但 `ListApiMcpServers` 403 `NoPermission`。
-要启用，先在 RAM 控制台给相应 RAM 用户（或专用用户）附加系统策略 `AliyunOpenAPIMCPServerStaticCredentialAccess`（或换有权限的账号完成 OAuth）；然后：
+已实测：此前用 rclone `oss` RAM 用户时 `GenerateAccessToken` 成功但 `ListApiMcpServers` 403；改用 OAuth 账号 root profile 后正常启动、列出 20 个 server，无需改 RAM 策略。（AK 模式需要 RAM 身份挂系统策略 `AliyunOpenAPIMCPServerStaticCredentialAccess` = `ram:GenerateAccessToken` + `openapiexplorer:*`。）
 
 ```sh
 cd /srv/dockers/aliyun-cli.docker
-docker compose -f docker-compose.yml -f docker-compose.mcp.yml up -d --force-recreate aliyun-cli
-docker logs aliyun-cli --tail 30
-ss -ltnp | grep 8088        # 或 docker exec aliyun-cli ... 看打印的监听地址/路径
+docker compose up -d --force-recreate     # 已默认以 MCP proxy 启动
+docker logs aliyun-cli --tail 30          # 打印 MCP Proxy Server Started 与 20 个 server 路径
+curl -s -m 5 -H 'Accept: application/json, text/event-stream' -X POST   -H 'Content-Type: application/json'   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}'   http://serverhome.tail2e6efb.ts.net:8081/aliyun-mcp/accounts/1485550548588583/system/Ecs/ecs-basic/id/pzyrO4EhBvw3XGkT/mcp
 ```
 
-接入步骤（权限可用后）：确认 proxy 监听路径（帮助/日志会打印 MCP endpoint，例如 `/accounts/<id>` 或 per-server path）→ 在 `/srv/dockers/nginx.docker` 8081 内部 server 加 `/aliyun-mcp/` → `http://aliyun-cli:8088/` 路由 → LiteLLM 里以 HTTP MCP server 注册（`/v1/mcp/server` 或 `LiteLLM_MCPServerTable`），再验证 LiteLLM `/v1/mcp/...` 工具列表。**凭证/权限未解决前不要跑 mcp override，否则 403 重启循环。**
+接入 LiteLLM：在 LiteLLM 注册 HTTP MCP server（`/v1/mcp/server`，`allow_all_keys: true`，url 用上例 `http://serverhome.tail2e6efb.ts.net:8081/aliyun-mcp/.../mcp`）。注意 DSH 的 `litellm-mcp-sync` 每天 02:15 会把 LiteLLM 所有 active MCP server 同步进 DSH web profile，注册太多 Aliyun 产品会增加工具列表，可按需只注册常用 product（ecs-basic / oss-basic / vpc-basic / sls-basic 等），或用 mcp-proxy 的 `--allowed-servers` 限制。
 
 ## 相关
 

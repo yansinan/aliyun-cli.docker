@@ -2,8 +2,12 @@
 #
 # The official aliyun CLI is a static x86-64 Go binary (~104 MB), so the image
 # stays tiny (alpine, ~8 MB) and the binary + config are bind-mounted from the
-# host. No host port is published; it joins nginxNet only so the optional MCP
-# proxy can be exposed to LiteLLM through nginx.
+# host. No host port is published; it joins nginxNet and nginx exposes its
+# built-in MCP proxy (aliyun utils mcp-proxy) to LiteLLM at /aliyun-mcp/.
+#
+# MCP auth uses the OAuth CLI profile in /home/dr/.aliyun/config.json
+# (created 2026-12-24, profile default). --skip-mcp-oauth true exchanges the
+# profile's STS token for an MCP access token without a second browser flow.
 services:
   aliyun-cli:
     image: ${ALIYUN_ALPINE_IMAGE:-alpine:latest}
@@ -23,7 +27,19 @@ services:
       - /home/dr/.aliyun:/home/aliyun/.aliyun
       - /etc/ssl/certs:/etc/ssl/certs:ro
       - /etc/localtime:/etc/localtime:ro
-    command: ["sh", "-c", "while :; do sleep 3600; done"]
+    command:
+      - /usr/local/bin/aliyun
+      - utils
+      - mcp-proxy
+      - --region-type
+      - CN
+      - --port
+      - "8088"
+      - --host
+      - 0.0.0.0
+      - --no-browser
+      - --skip-mcp-oauth
+      - "true"
     networks:
       - nginxNet
     logging:
